@@ -1,0 +1,303 @@
+library(ggplot2)
+library(dplyr)
+library(zoo)      
+library(forecast)
+library(trend)
+library(tseries)
+library(lubridate)
+library(summarytools)
+library(tidyr)
+library(factoextra)
+library(cluster)
+library(stringr)
+library(dtw)
+library(tibble)
+library(TSclust)
+library(dendextend)
+
+
+# ==========================================================
+#  Προεπεξεργασία Δεδομένων Χλωροφύλλης-a----
+# ==========================================================
+
+datain_chla <- read.csv("path_to_your_data/Chlorophyll-a.csv")
+datain <- datain_chla[, 4:ncol(datain_chla)]
+class(datain)
+any(datain < 0.001, na.rm = TRUE)
+
+datetxt <- as.Date(datain$date)
+df <- data.frame(year = as.numeric(format(datain$date, format = "%Y")),
+                 month = as.numeric(format(datain$date, format = "%m")),
+                 day = as.numeric(format(datain$date, format = "%d")))
+datain <- cbind(df, datain)
+
+processed_columns <- list()
+smoothed_columns <- list()
+se_columns <- list()
+
+for (col in 2:31) {
+  point_col <- paste0("point", col)
+  point_edit_col <- paste0(point_col, "_edit")
+  point_edit_back_col <- paste0(point_col, "_editback")
+  point_edit_final_col <- paste0(point_col, "_edit_FINAL")
+  smoothed_col <- paste0("smoothed_", point_col)
+  se_col <- paste0("se_", point_col)
+  
+  datain[[point_col]] <- as.numeric(datain[[point_col]])
+  
+  sc <- 1.25
+  upper <- 50
+  
+  datain[[point_edit_col]] <- datain[[point_col]]
+  n <- dim(datain)[1]
+  relchange <- (datain[[point_col]] - lag(datain[[point_col]])) / lag(datain[[point_col]])
+  
+  for (i in 1:n) {
+    if (relchange[i] > sc | is.na(relchange[i])) {
+      datain[[point_edit_col]][i] <- NA
+      following <- 1
+      if (i > 1 & i + following <= n) {
+        test <- (datain[[point_col]][i + following] - datain[[point_edit_col]][i - 1]) / datain[[point_edit_col]][i - 1]
+        while (!is.na(test) && (test > sc | is.na(test)) && datain[[point_col]][i + following] > upper) {
+          datain[[point_edit_col]][i + following] <- NA
+          following <- following + 1
+          if (i + following <= n) {
+            test <- (datain[[point_col]][i + following] - datain[[point_edit_col]][i - 1]) / datain[[point_edit_col]][i - 1]
+          } else {
+            break
+          }
+        }
+      }
+    }
+  }
+  
+  datain[[point_edit_col]][2] <- NA
+  
+  datain[[point_edit_back_col]] <- rev(datain[[point_edit_col]])
+  datain[[point_col]] <- rev(datain[[point_col]])
+  
+  relchange <- (datain[[point_col]] - lag(datain[[point_col]])) / lag(datain[[point_col]])
+  
+  for (i in 1:n) {
+    if (relchange[i] > sc | is.na(relchange[i])) {
+      datain[[point_edit_back_col]][i] <- NA
+      following <- 1
+      if (i > 1 & i < (n - 1) & (i + following) <= n) {
+        test <- (datain[[point_col]][i + following] - datain[[point_edit_back_col]][i - 1]) / datain[[point_edit_back_col]][i - 1]
+        while (!is.na(test) && (test > sc | is.na(test)) && datain[[point_col]][i + following] > upper) {
+          datain[[point_edit_back_col]][i + following] <- NA
+          following <- following + 1
+          if (i + following <= n) {
+            test <- (datain[[point_col]][i + following] - datain[[point_edit_back_col]][i - 1]) / datain[[point_edit_back_col]][i - 1]
+          } else {
+            break
+          }
+        }
+      }
+    }
+  }
+  
+  datain[[point_edit_final_col]] <- rev(datain[[point_edit_back_col]])
+  
+  df <- data.frame(id = 1:dim(datain)[1],
+                   date = datetxt, 
+                   y = na.approx(datain[[point_edit_final_col]], na.rm = FALSE))
+  
+  loess50 <- loess(y ~ id, data = df, span = 0.03, degree = 2)
+  smooth50 <- predict(loess50, data.frame(id = seq(1, dim(datain)[1], 1)), se = TRUE)
+  smoothed_columns[[smoothed_col]] <- smooth50$fit
+  se_columns[[se_col]] <- smooth50$se.fit
+  
+}
+
+dataout_chla <- datain[, 1:4]  
+for (col in 2:31) {
+  point_col <- paste0("point", col)
+  smoothed_col <- paste0("smoothed_", point_col)
+  dataout_chla[[smoothed_col]] <- smoothed_columns[[smoothed_col]]
+}
+dataout_chla
+dataout_chla<- as.data.frame(dataout_chla)
+chla_dataout_clean <- dataout_chla[complete.cases(dataout_chla[, 5:ncol(dataout_chla)]), ]
+head(chla_dataout_clean)
+data_chla <- chla_dataout_clean
+rename_cols <- c(
+  "P1" = "smoothed_point3",
+  "P2" = "smoothed_point5",
+  "P3" = "smoothed_point6",
+  "P4" = "smoothed_point8",
+  "P5" = "smoothed_point10",
+  "P6" = "smoothed_point11",
+  "P7" = "smoothed_point13",
+  "P8" = "smoothed_point14",
+  "P9" = "smoothed_point16",
+  "P10" = "smoothed_point17",
+  "P11" = "smoothed_point18",
+  "P12" = "smoothed_point19",
+  "P13" = "smoothed_point20",
+  "P14" = "smoothed_point21",
+  "P15" = "smoothed_point22",
+  "P16" = "smoothed_point23",
+  "P17" = "smoothed_point25",
+  "P18" = "smoothed_point26",
+  "P19" = "smoothed_point27",
+  "P20" = "smoothed_point29",
+  "P21" = "smoothed_point30",
+  "P22" = "smoothed_point31"
+)
+data_chla <- data_chla %>%
+  rename(!!!rename_cols)
+
+
+# ======================================================================================================
+# Συσταδοποίηση Χλωροφύλλης-a στα σημεία 1-10 (Δυτική Περιοχή) και 11-22 (Ανατολική Περιοχή) -------
+# ======================================================================================================
+
+chla_long <- data_chla %>%
+  pivot_longer(cols = starts_with("P"),
+               names_to = "point",
+               values_to = "value") %>%
+  mutate(
+    point_num = as.numeric(gsub("P", "", point)),
+    month = month(date)
+  )
+
+chla_monthly <- chla_long %>%
+  group_by(point, point_num, month) %>%
+  summarise(mean_value = mean(value, na.rm = TRUE), .groups = "drop")
+
+run_cluster <- function(data_subset) {
+  
+  chla_wide <- data_subset %>%
+    pivot_wider(names_from = month,
+                values_from = mean_value,
+                names_prefix = "month_")
+  
+  df <- chla_wide %>%
+    column_to_rownames("point") %>%
+    select(starts_with("month_")) %>%
+    as.data.frame()
+  
+  ts_list <- lapply(1:nrow(df), function(i) as.numeric(df[i, ]))
+  names(ts_list) <- rownames(df)
+  dist_matrix <- proxy::dist(ts_list, method = "DTW")  
+  
+  methods <- c("complete", "average", "single", "ward.D2")
+  results <- data.frame(method = methods, cophenetic_corr = NA)
+  
+  for (i in seq_along(methods)) {
+    hc_tmp <- hclust(dist_matrix, method = methods[i])
+    results$cophenetic_corr[i] <- cor(cophenetic(hc_tmp), dist_matrix)
+  }
+  
+  best_method <- results$method[which.max(results$cophenetic_corr)]
+  hc <- hclust(dist_matrix, method = best_method)
+  
+  sil_width <- numeric()
+  for (k in 2:min(10, nrow(df) - 1)) {
+    clusters <- cutree(hc, k = k)
+    if (length(unique(clusters)) > 1 && all(table(clusters) > 1)) {
+      sil <- silhouette(clusters, dist_matrix)
+      sil_width[k] <- mean(sil[, 3])
+    } else {
+      sil_width[k] <- NA
+    }
+  }
+  
+  sil_results <- data.frame(
+    k = 2:min(10, nrow(df) - 1),
+    silhouette_score = sil_width[2:min(10, nrow(df) - 1)]
+  ) %>% filter(!is.na(silhouette_score))
+  
+  best_k <- if (nrow(sil_results) == 0) 2 else sil_results$k[which.max(sil_results$silhouette_score)]
+  
+  plot(hc, labels = rownames(df),
+       main = paste("Hierarchical Clustering - k =", best_k),
+       xlab = "Points", sub = "", cex = 0.8)
+  rect.hclust(hc, k = best_k, border = "blue")
+  
+  clusters <- cutree(hc, k = best_k)
+  cluster_results <- data.frame(point = names(clusters),
+                                cluster = clusters,
+                                stringsAsFactors = FALSE)
+  return(cluster_results)
+}
+
+cluster_1_10 <- run_cluster(
+  chla_monthly %>% filter(point_num >= 1 & point_num <= 10)
+)
+
+cluster_11_22 <- run_cluster(
+  chla_monthly %>% filter(point_num >= 11 & point_num <= 22)
+)
+
+
+
+# ==========================================================
+# Εποχικά Προφίλ Δυτικής Περιοχής-------
+# ==========================================================
+
+cluster_results_1_10 <- cluster_1_10
+chla_clustered_1_10 <- chla_long %>%
+  filter(point_num >= 1 & point_num <= 10) %>%
+  left_join(cluster_results_1_10, by = "point")
+
+
+summary_by_cluster_1_10 <- chla_clustered_1_10 %>%
+  group_by(cluster, month) %>%
+  summarise(
+    mean = mean(value, na.rm = TRUE),
+    sd = sd(value, na.rm = TRUE),
+    median = median(value, na.rm = TRUE),
+    min = min(value, na.rm = TRUE),
+    max = max(value, na.rm = TRUE),
+    .groups = "drop"
+  )
+
+ggplot(summary_by_cluster_1_10, aes(x = month, y = mean, color = factor(cluster), group = factor(cluster))) +
+  geom_line(size = 1.2) +
+  geom_point(size = 2) +
+  scale_x_continuous(breaks = 1:12,
+                     labels = c("Ιαν", "Φεβ", "Μαρ", "Απρ", "Μαι", "Ιουν",
+                                "Ιουλ", "Αυγ", "Σεπ", "Οκτ", "Νοε", "Δεκ")) +
+  scale_color_manual(values = c("1" = "#1f77b4", "2" = "#52be80")) +
+  labs(
+    x = "Μήνας",
+    y = expression("Εποχικός δείκτης (mg /" * "   " * m^3 * ")"),
+    color = "Cluster"
+  ) +
+  theme_minimal(base_size = 14)
+
+# ==========================================================
+# Εποχικά Προφίλ Ανατολικής Περιοχής-------
+# ==========================================================
+
+cluster_results_11_22 <- cluster_11_22
+chla_clustered_11_22 <- chla_long %>%
+  filter(point_num >= 11 & point_num <= 22) %>%
+  left_join(cluster_results_11_22, by = "point")
+
+summary_by_cluster_11_22 <- chla_clustered_11_22 %>%
+  group_by(cluster, month) %>%
+  summarise(
+    mean = mean(value, na.rm = TRUE),
+    sd = sd(value, na.rm = TRUE),
+    median = median(value, na.rm = TRUE),
+    min = min(value, na.rm = TRUE),
+    max = max(value, na.rm = TRUE),
+    .groups = "drop"
+  )
+
+ggplot(summary_by_cluster_11_22, aes(x = month, y = mean, color = factor(cluster), group = factor(cluster))) +
+  geom_line(size = 1.2) +
+  geom_point(size = 2) +
+  scale_x_continuous(breaks = 1:12,
+                     labels = c("Ιαν", "Φεβ", "Μαρ", "Απρ", "Μαι", "Ιουν",
+                                "Ιουλ", "Αυγ", "Σεπ", "Οκτ", "Νοε", "Δεκ")) +
+  scale_color_manual(values = c("1" = "#1f77b4", "2" = "#52be80")) +
+  labs(
+    x = "Μήνας",
+    y = expression("Εποχικός δείκτης (mg /" * "   " * m^3 * ")"),
+    color = "Cluster"
+  ) +
+  theme_minimal(base_size = 14)
